@@ -40,6 +40,13 @@
 #define GS_STATUS_ENABLED    (1ULL << 1)   // config.enabled as the daemon sees it
 #define GS_STATUS_CL_HOOK    (1ULL << 2)   // CLLocation encodeWithCoder: hook installed
 #define GS_STATUS_VISIT_HOOK (1ULL << 3)   // CLVisit encodeWithCoder: hook installed
+// iOS 17/18: locationd ships fixes to CLLocationManager clients as raw
+// CLClientLocation structs inside a keyed-archived {Locations: NSData, ...}
+// dictionary, so the CLLocation encodeWithCoder: hook never sees them. The
+// delivery hook rewrites those structs; the count proves it actually happened.
+#define GS_STATUS_DELIVERY_HOOK (1ULL << 4) // NSKeyedArchiver delivery hook installed
+#define GS_STATUS_COUNT_SHIFT 48            // bits 48..63: rewritten client deliveries (saturating)
+#define GS_STATUS_COUNT_MASK  0xFFFFULL
 #define GS_STATUS_FP_SHIFT   16
 #define GS_STATUS_FP_MASK    0xFFFFFFFFULL
 
