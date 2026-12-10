@@ -1,7 +1,7 @@
 export THEOS_PACKAGE_SCHEME = roothide
 
 TARGET = iphone:latest:15.0
-ARCHS = arm64
+ARCHS = arm64 arm64e
 
 # Restart the daemon on install. Killing locationd is disruptive but it
 # relaunches immediately; fine for iterate-install-check.

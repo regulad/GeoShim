@@ -168,16 +168,20 @@ static void gs_settingsPrefsChanged(CFNotificationCenterRef center, void *observ
             BOOL cl = [j[@"cl_hook"] boolValue];
             BOOL visit = [j[@"visit_hook"] boolValue];
             BOOL serving = [j[@"serving"] boolValue];
+            BOOL delivering = [j[@"delivering"] boolValue];
+            BOOL deliveryHook = [j[@"delivery_hook"] boolValue];
             BOOL hasCoord = [j[@"has_coordinate"] boolValue];
             enabled = [j[@"enabled"] boolValue];
 
             hook = !alive ? @"not loaded"
                  : !cl    ? @"loaded, CLLocation hook MISSING"
+                 : !deliveryHook ? @"loaded, delivery hook MISSING"
                  : !visit ? @"loaded (no visit hook)"
                  :          @"loaded";
             spoof = !alive   ? @"unknown (daemon not responding)"
                   : !enabled ? @"off"
-                  : serving  ? @"on"
+                  : delivering ? @"on (verified: fixes rewritten)"
+                  : serving  ? @"on (no fix delivered yet)"
                   :            @"on (daemon coordinate differs)";
             coord = hasCoord ? [NSString stringWithFormat:@"%.5f, %.5f",
                                 [j[@"latitude"] doubleValue], [j[@"longitude"] doubleValue]]

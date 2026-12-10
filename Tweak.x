@@ -69,8 +69,8 @@ static void gs_encodeWithCoder(id self, SEL _cmd, NSCoder *coder) {
                 CLLocation *fake = [factory spoofedLocationFromReal:real];
                 if (fake && gEncodeWithCoderOrig) {
                     if (GEOSHIM_DEBUG_BUILD) {
-                        GSLog(@"locationd: encode %f,%f -> %f,%f",
-                              real.coordinate.latitude, real.coordinate.longitude,
+                        // Never log the genuine coordinate, even in debug builds.
+                        GSLog(@"locationd: encode -> %f,%f",
                               fake.coordinate.latitude, fake.coordinate.longitude);
                     }
                     ((void (*)(id, SEL, NSCoder *))gEncodeWithCoderOrig)(fake, _cmd, coder);
@@ -181,6 +181,114 @@ static void gs_installVisitHook(void) {
           (long)gVisitCoordOffset, (long)gVisitLatOffset);
 }
 
+#pragma mark - Daemon hook (locationd): client delivery (iOS 17+/18)
+
+// On iOS 18 (verified on 18.3.2 / 22D82) locationd does NOT archive CLLocation
+// objects for CLLocationManager clients. kCLConnectionMessageLocation carries a
+// keyed archive whose root is {Locations: NSData, LocationCount: NSNumber,
+// ForceMapMatching, IsFitnessMatch}; Locations is LocationCount packed
+// CLClientLocation structs (156 bytes each) and the client rebuilds CLLocation
+// with -initWithClientLocation:. Field offsets below were measured on-device by
+// comparing the blob against the CLLocation the client received.
+// We rewrite the structs at the single point where that dictionary is archived:
+// -[NSKeyedArchiver encodeObject:forKey:] with key "root". Every guard fails
+// closed (record or message left untouched).
+#define GS_CLL_SIZE      156
+#define GS_CLL_LAT       4
+#define GS_CLL_LON       12
+#define GS_CLL_HACC      20
+#define GS_CLL_ALT       28
+#define GS_CLL_VACC      36
+#define GS_CLL_TS        76
+#define GS_CLL_RAWLAT    100
+#define GS_CLL_RAWLON    108
+#define GS_CLL_ELLALT    144
+
+static IMP gArchEncodeOrig = NULL;
+static volatile uint32_t gDeliveriesRewritten = 0;
+
+static inline double gs_rd(const uint8_t *b, size_t o) { double v; memcpy(&v, b + o, 8); return v; }
+static inline void gs_wd(uint8_t *b, size_t o, double v) { memcpy(b + o, &v, 8); }
+static inline BOOL gs_plausible(double la, double lo) {
+    return isfinite(la) && isfinite(lo) && la >= -90 && la <= 90 && lo >= -180 && lo <= 180
+        && !(la == 0 && lo == 0);
+}
+
+static NSData *gs_rewriteLocationsBlob(NSData *blob, NSUInteger count) {
+    GSLocationFactory *factory = [GSLocationFactory shared];
+    NSMutableData *out = [blob mutableCopy];
+    uint8_t *b = out.mutableBytes;
+    BOOL changed = NO;
+    for (NSUInteger i = 0; i < count; i++) {
+        uint8_t *r = b + i * GS_CLL_SIZE;
+        double la = gs_rd(r, GS_CLL_LAT), lo = gs_rd(r, GS_CLL_LON);
+        if (!gs_plausible(la, lo)) continue;
+        CLLocation *real = [[CLLocation alloc]
+            initWithCoordinate:CLLocationCoordinate2DMake(la, lo)
+                      altitude:gs_rd(r, GS_CLL_ALT)
+            horizontalAccuracy:gs_rd(r, GS_CLL_HACC)
+              verticalAccuracy:gs_rd(r, GS_CLL_VACC)
+                     timestamp:[NSDate dateWithTimeIntervalSinceReferenceDate:gs_rd(r, GS_CLL_TS)]];
+        [factory noteRealLocation:real];
+        CLLocation *fake = [factory spoofedLocationFromReal:real];
+        if (!fake || !CLLocationCoordinate2DIsValid(fake.coordinate)) continue;
+        gs_wd(r, GS_CLL_LAT, fake.coordinate.latitude);
+        gs_wd(r, GS_CLL_LON, fake.coordinate.longitude);
+        if (gs_plausible(gs_rd(r, GS_CLL_RAWLAT), gs_rd(r, GS_CLL_RAWLON))) {
+            gs_wd(r, GS_CLL_RAWLAT, fake.coordinate.latitude);
+            gs_wd(r, GS_CLL_RAWLON, fake.coordinate.longitude);
+        }
+        gs_wd(r, GS_CLL_HACC, fake.horizontalAccuracy);
+        gs_wd(r, GS_CLL_ALT, fake.altitude);
+        gs_wd(r, GS_CLL_VACC, fake.verticalAccuracy);
+        gs_wd(r, GS_CLL_ELLALT, fake.ellipsoidalAltitude);
+        changed = YES;
+    }
+    return changed ? out : nil;
+}
+
+static void gs_archEncodeObjectForKey(id self, SEL _cmd, id obj, NSString *key) {
+    id repl = obj;
+    @try {
+        if (key.length == 4 && [key isEqualToString:@"root"] &&
+            [obj isKindOfClass:[NSDictionary class]] && [GSLocationFactory shared].active) {
+            NSDictionary *d = obj;
+            NSData *blob = d[@"Locations"];
+            NSNumber *count = d[@"LocationCount"];
+            if ([blob isKindOfClass:[NSData class]] && [count isKindOfClass:[NSNumber class]] &&
+                count.unsignedIntegerValue > 0 &&
+                blob.length == count.unsignedIntegerValue * GS_CLL_SIZE) {
+                NSData *nb = gs_rewriteLocationsBlob(blob, count.unsignedIntegerValue);
+                if (nb) {
+                    NSMutableDictionary *m = [d mutableCopy];
+                    m[@"Locations"] = nb;
+                    repl = m;
+                    uint32_t n = __atomic_add_fetch(&gDeliveriesRewritten, 1, __ATOMIC_RELAXED);
+                    if (GEOSHIM_DEBUG_BUILD && (n <= 3 || n % 100 == 0)) {
+                        GSLog(@"locationd: client delivery #%u rewritten (%lu fix(es))",
+                              n, (unsigned long)count.unsignedIntegerValue);
+                    }
+                }
+            } else if (blob && GEOSHIM_DEBUG_BUILD) {
+                GSLog(@"locationd: Locations payload shape unexpected (len=%lu count=%@); left untouched",
+                      (unsigned long)[blob length], count);
+            }
+        }
+    } @catch (NSException *e) {
+        GSLog(@"locationd: delivery rewrite failed: %@", e);
+        repl = obj;
+    }
+    ((void (*)(id, SEL, id, NSString *))gArchEncodeOrig)(self, _cmd, repl, key);
+}
+
+static void gs_installDeliveryHook(void) {
+    Method m = class_getInstanceMethod([NSKeyedArchiver class], @selector(encodeObject:forKey:));
+    if (!m) { GSLog(@"locationd: NSKeyedArchiver encodeObject:forKey: missing; delivery hook not installed"); return; }
+    gArchEncodeOrig = method_getImplementation(m);
+    method_setImplementation(m, (IMP)gs_archEncodeObjectForKey);
+    GSLog(@"locationd: client delivery hook installed (CLClientLocation size %d)", GS_CLL_SIZE);
+}
+
 #pragma mark - Daemon hook (locationd): status responder
 
 // Answers the CLI's liveness ping. The CLI cannot otherwise tell whether this
@@ -198,6 +306,9 @@ static void gs_answerStatusRequest(CFNotificationCenterRef center, void *observe
         if (cfg.enabled)              state |= GS_STATUS_ENABLED;
         if (gEncodeWithCoderOrig)     state |= GS_STATUS_CL_HOOK;
         if (gVisitEncodeOrig)         state |= GS_STATUS_VISIT_HOOK;
+        if (gArchEncodeOrig)          state |= GS_STATUS_DELIVERY_HOOK;
+        uint32_t n = __atomic_load_n(&gDeliveriesRewritten, __ATOMIC_RELAXED);
+        state |= ((uint64_t)(n > 0xFFFF ? 0xFFFF : n) << GS_STATUS_COUNT_SHIFT);
         // Report the coordinate we are actively serving so the CLI/Settings can
         // assert locationd holds the configured value.
         if (cfg.enabled && CLLocationCoordinate2DIsValid(cfg.coordinate)) {
@@ -600,6 +711,7 @@ static void gs_prefsChanged(CFNotificationCenterRef center, void *observer,
         if (isDaemon) {
             gs_installDaemonHook();
             gs_installVisitHook();
+            gs_installDeliveryHook();
             gs_installStatusResponder();
 
             GSConfig *config = [GSConfig current];

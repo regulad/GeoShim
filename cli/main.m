@@ -216,6 +216,8 @@ static NSDictionary *statusSnapshot(void) {
     BOOL daemonEnabled = (st & GS_STATUS_ENABLED) != 0;
     BOOL clHook = (st & GS_STATUS_CL_HOOK) != 0;
     BOOL visitHook = (st & GS_STATUS_VISIT_HOOK) != 0;
+    BOOL deliveryHook = (st & GS_STATUS_DELIVERY_HOOK) != 0;
+    unsigned delivered = (unsigned)((st >> GS_STATUS_COUNT_SHIFT) & GS_STATUS_COUNT_MASK);
     BOOL hasCoord = (prefs[@"Latitude"] != nil && prefs[@"Longitude"] != nil);
     double lat = [prefs[@"Latitude"] doubleValue];
     double lon = [prefs[@"Longitude"] doubleValue];
@@ -235,6 +237,11 @@ static NSDictionary *statusSnapshot(void) {
         @"cl_hook": @(clHook),
         @"visit_hook": @(visitHook),
         @"serving": @(serving),
+        // serving = configured coordinate loaded in locationd; delivering = locationd
+        // has actually rewritten at least one fix sent to a client since it started.
+        @"delivery_hook": @(deliveryHook),
+        @"deliveries_rewritten": @(delivered),
+        @"delivering": @((BOOL)(serving && delivered > 0)),
         @"has_coordinate": @(hasCoord),
         @"latitude": @(lat),
         @"longitude": @(lon),
@@ -260,6 +267,12 @@ static int commandStatus(NSArray<NSString *> *args) {
         printf("  enabled:   %s\n", (st & GS_STATUS_ENABLED) ? "yes" : "no");
         printf("  cllocation hook: %s\n", (st & GS_STATUS_CL_HOOK) ? "installed" : "MISSING");
         printf("  visit hook:      %s\n", (st & GS_STATUS_VISIT_HOOK) ? "installed" : "missing");
+        printf("  delivery hook:   %s\n", (st & GS_STATUS_DELIVERY_HOOK) ? "installed" : "MISSING");
+        unsigned delivered = (unsigned)((st >> GS_STATUS_COUNT_SHIFT) & GS_STATUS_COUNT_MASK);
+        printf("  client deliveries rewritten: %u%s\n", delivered,
+               delivered == 0xFFFF ? "+"
+               : !(st & GS_STATUS_ENABLED) ? " (spoofing disabled)"
+               : delivered == 0 ? " (none yet - no client has asked for a fix, or rewrite not taking)" : "");
 
         // Assert locationd is serving the coordinate we configured: compare the
         // fingerprint the daemon reported against the one from the plist.
