@@ -1,0 +1,15 @@
+# pre-commit (https://pre-commit.com) hooks. The git template installs them in
+# every new clone; `pre-commit install` does it by hand. Each rev is a full
+# commit SHA with its release in a `# frozen:` comment, as
+# `pre-commit autoupdate --freeze` writes them.
+default_install_hook_types: [pre-commit, commit-msg]
+# File hooks run on commits only. Without this they would also run at every
+# other installed stage, commit-msg included, against the message file.
+default_stages: [pre-commit]
+repos:
+  # README.md's disclosure of LLM use, checked at the commit-msg stage so that
+  # the commit being made counts.
+  - repo: https://github.com/regulad/pre-commit-hooks
+    rev: 83c4096bab50ff8a30ba19959f888e1ace0119b3  # frozen: v0.4.1
+    hooks:
+      - id: ai-usage-disclosure

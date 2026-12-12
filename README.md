@@ -497,6 +497,11 @@ gated by `com.apple.locationd.simulation` — is precisely the one this project 
 
 ---
 
+## LLM usage
+
+<!--AI_USAGE_DISCLOSED-->
+Anthropic's Claude Code using the models Claude Opus 4.8 and Claude Opus 5.5 was used to accelerate the iteration of this project.
+
 ## License
 
 [AGPLv3](LICENSE). The bundled [AltList](https://github.com/opa334/AltList) and
