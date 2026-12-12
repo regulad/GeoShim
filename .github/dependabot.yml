@@ -1,0 +1,25 @@
+# Dependabot keeps the pre-commit hook's revision (.pre-commit-config.yaml)
+# current. Each rev is a full commit SHA with its release in a `# frozen:`
+# comment; Dependabot reads the comment to pick the next release and rewrites
+# both.
+#
+# One PR a week, on Monday morning, grouping minor and patch updates; each
+# major comes on its own. The cooldown holds each release back until it is two
+# weeks old. Security updates skip it.
+version: 2
+
+updates:
+  - package-ecosystem: "pre-commit"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00"
+      timezone: "America/New_York"
+    cooldown:
+      default-days: 14
+    # The shared settings (regulad/.github) delete any label they don't list.
+    labels: ["dependencies"]
+    groups:
+      pre-commit:
+        update-types: ["minor", "patch"]
